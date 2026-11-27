@@ -90,8 +90,19 @@ details ul{margin:8px 0 0;padding-left:1.2em;font-size:14px;color:var(--mute)}
 .stamps{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
 .stamp{padding:6px 2px;font-size:12px;display:flex;flex-direction:column;align-items:center;gap:0;line-height:1.3;min-width:0}
 .stamp span{font-size:22px}
+.bubble.bidb{left:auto;right:8px;display:flex;align-items:center;gap:5px;background:var(--gold);border-radius:999px 999px 4px 999px;font-size:15px}
+.bubble .die{box-shadow:none}
+.die.back{background:var(--felt-2);border:2px dashed var(--line);box-shadow:none}
+.die.flip{animation:flip .4s ease-out backwards}
+@keyframes flip{from{transform:rotateY(90deg) scale(.5);opacity:0}}
+.tumble{display:inline-flex}
+.cutin{position:fixed;inset:0;z-index:20;display:flex;align-items:center;pointer-events:none;overflow:hidden;background:rgba(6,20,20,.6);animation:cfade 1.8s both}
+.cutin .band{width:100%;background:var(--red);color:#fff;padding:18px 16px;text-align:center;transform:skewY(-4deg);box-shadow:0 0 0 6px var(--gold),0 20px 40px rgba(0,0,0,.5)}
+.cutin .big{font:400 clamp(40px,13vw,76px)/1.15 var(--display)}
+.cutin .who{font-weight:700;font-size:17px}
+@keyframes cfade{0%,100%{opacity:0}10%,86%{opacity:1}}
 .toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bone);padding:8px 14px;border-radius:999px;font-size:14px}
-@media (prefers-reduced-motion:no-preference){.bubble{animation:pop .25s ease-out}@keyframes pop{from{transform:scale(.4);opacity:0}}.pl.turn{animation:pulse 1.6s ease-in-out infinite}@keyframes pulse{50%{box-shadow:0 0 0 2px var(--gold) inset,0 0 14px rgba(240,182,58,.45)}}}
+@media (prefers-reduced-motion:no-preference){.tumble{animation:tumble .45s linear infinite}@keyframes tumble{50%{transform:translateY(-9px) rotate(180deg)}100%{transform:rotate(360deg)}}.cutin .band{animation:cband 1.8s cubic-bezier(.2,.9,.2,1) both}@keyframes cband{0%{transform:translateX(-110%) skewY(-4deg)}13%,85%{transform:translateX(0) skewY(-4deg)}100%{transform:translateX(110%) skewY(-4deg)}}.bubble{animation:pop .25s ease-out}@keyframes pop{from{transform:scale(.4);opacity:0}}.pl.turn{animation:pulse 1.6s ease-in-out infinite}@keyframes pulse{50%{box-shadow:0 0 0 2px var(--gold) inset,0 0 14px rgba(240,182,58,.45)}}}
 </style>
 </head>
 <body>
@@ -186,25 +197,64 @@ let pick = {n:1, f:1};
 const spectators = new Set();
 const base = () => 'ldice1/' + room;
 
-/* ============ スタンプ ============ */
-const STAMPS = [['😏','余裕'],['🤥','うそでしょ'],['🤔','あやしい…'],['😱','やばい'],['👏','ナイス'],['😭','ぐぬぬ'],['⏰','はやく〜'],['🙏','たのむ！']];
-const emos = {};
-let lastEmo = 0;
-function showEmo(i, e){
-  if (!STAMPS[e]) return;
-  clearTimeout(emos[i]?.t);
-  emos[i] = {e, t:setTimeout(() => { delete emos[i]; render(); }, 3500)};
+/* ============ 演出 ============ */
+const CUT = 1800, STEP = 1300;            // カットインの長さ / 1人分のオープン間隔(ms)
+const fx = {roll:0, reveal:0, timers:[]};
+function cutin(ch, by){
+  document.querySelector('.cutin')?.remove();
+  const el = h('div',{class:'cutin','aria-hidden':'true'}, h('div',{class:'band'}, h('div',{class:'who'}, ch+' ▶ '+by), h('div',{class:'big'},'チャレンジ！')));
+  document.body.append(el); setTimeout(() => el.remove(), CUT);
+}
+let scrambleT = 0;
+function scramble(){
+  if (scrambleT) return;
+  scrambleT = setInterval(() => {
+    if (Date.now() >= fx.roll) { clearInterval(scrambleT); scrambleT = 0; render(); return; }
+    document.querySelectorAll('#mydice .tumble').forEach(t => t.replaceChildren(die(rnd(6)+1)));
+  }, 80);
+}
+function revealStage(){ return fx.reveal && V.last ? Math.floor((Date.now() - fx.reveal - CUT) / STEP) : Infinity; }
+function onView(nv){
+  const pv = V; V = nv;
+  if (pv && pv.seq !== nv.seq) {
+    fx.timers.forEach(clearTimeout); fx.timers = [];
+    const shown = nv.phase === 'reveal' || nv.phase === 'over';
+    if (!shown) fx.reveal = 0;
+    if (nv.phase === 'bid' && nv.round !== pv.round && nv.myDice.length) fx.roll = Date.now() + 1200;
+    if (nv.phase === 'bid' && nv.bid && nv.round === pv.round && (!pv.bid || pv.bid.n !== nv.bid.n || pv.bid.f !== nv.bid.f)) {
+      const b = nv.bid; showBubble('b'+b.by, b.by, 'bidb', () => [die(b.f,'xs'), '×'+b.n], 2800);
+    }
+    if (shown && nv.last && pv.phase === 'bid') {
+      cutin(nv.players[nv.last.ch].name, nv.players[nv.last.bid.by].name);
+      fx.reveal = Date.now();
+      const rows = nv.last.dice.filter(d => d.length).length;
+      for (let k = 0; k <= rows; k++) fx.timers.push(setTimeout(render, CUT + k*STEP + 30));
+    }
+  }
   render();
 }
+
+/* ============ スタンプ ============ */
+const STAMPS = [['😏','余裕'],['🤥','うそでしょ'],['🤔','あやしい…'],['😱','やばい'],['👏','ナイス'],['😭','ぐぬぬ'],['⏰','はやく〜'],['🙏','たのむ！']];
+const bub = {};   // key -> {i, cls, make, t}  プレイヤー札の上に出る吹き出し
+let lastEmo = 0;
+const mkBubble = k => h('div',{class:'bubble '+bub[k].cls,'data-k':k}, bub[k].make());
+function showBubble(key, i, cls, make, ms){
+  clearTimeout(bub[key]?.t);
+  bub[key] = {i, cls, make, t:setTimeout(() => { delete bub[key]; document.querySelector('.bubble[data-k="'+key+'"]')?.remove(); }, ms)};
+  const pl = document.querySelector('.pl[data-i="'+i+'"]');
+  if (pl) { pl.querySelector('.bubble[data-k="'+key+'"]')?.remove(); pl.prepend(mkBubble(key)); }
+}
+function showEmo(i, e){ if (STAMPS[e]) showBubble('e'+i, i, '', () => STAMPS[e].join(' '), 3500); }
 function sendEmo(e){ const now = Date.now(); if (now - lastEmo < 1000) return; lastEmo = now; act({t:'emo', e}); }
-const bubble = i => emos[i] && h('div',{class:'bubble'}, STAMPS[emos[i].e].join(' '));
+const bubble = i => Object.keys(bub).filter(k => bub[k].i === i).map(mkBubble);
 const stampBar = () => V.me >= 0 && h('div',{class:'stamps',id:'stamps'}, STAMPS.map((s,e)=>h('button',{class:'stamp','data-e':e,onclick:()=>sendEmo(e)},h('span',null,s[0]),s[1])));
 
 /* ============ ホスト側の処理 ============ */
 const alive = () => G.players.filter(p => p.count > 0);
 function nextAlive(i){ const n = G.players.length; for (let k=1;k<=n;k++){ const j=(i+k)%n; if (G.players[j].count>0) return j; } return i; }
 function rollAll(){ for (const p of G.players) p.dice = Array.from({length:p.count}, () => rnd(6)+1).sort((a,b)=>a-b); }
-function newRound(starter){ rollAll(); G.bid = null; G.history = []; G.phase = 'bid'; G.turn = G.players[starter].count>0 ? starter : nextAlive(starter); }
+function newRound(starter){ G.round = (G.round||0) + 1; rollAll(); G.bid = null; G.history = []; G.phase = 'bid'; G.turn = G.players[starter].count>0 ? starter : nextAlive(starter); }
 function checkOver(){ const a = alive(); if (a.length <= 1) { G.phase = 'over'; G.winner = a.length ? G.players.indexOf(a[0]) : -1; return true; } return false; }
 
 function hostHandle(m){
@@ -266,12 +316,12 @@ function hostHandle(m){
 function viewFor(p){
   const me = G.players.findIndex(x => x.pid === p);
   const show = G.phase === 'reveal' || G.phase === 'over';
-  return { room, seq:G.seq, phase:G.phase, me, turn:G.turn, bid:G.bid, history:G.history, winner:G.winner,
+  return { room, seq:G.seq, round:G.round||0, phase:G.phase, me, turn:G.turn, bid:G.bid, history:G.history, winner:G.winner,
     last: show ? G.last : null,
     myDice: me >= 0 ? G.players[me].dice : [],
     players: G.players.map(x => ({name:x.name, count:x.count})) };
 }
-function sendView(p){ if (p === pid) { V = viewFor(pid); render(); } else bus.pub(base()+'/p/'+p, {t:'view', v:viewFor(p)}); }
+function sendView(p){ if (p === pid) onView(viewFor(pid)); else bus.pub(base()+'/p/'+p, {t:'view', v:viewFor(p)}); }
 function broadcast(){ for (const p of G.players) sendView(p.pid); for (const s of spectators) sendView(s); }
 
 /* ============ 操作の送信 ============ */
@@ -281,7 +331,7 @@ function act(m){
 }
 let helloT;
 function startClient(){
-  connect(base()+'/p/'+pid, m => { if (m.t === 'view') { V = m.v; render(); } else if (m.t === 'emo') showEmo(m.i, m.e|0); }, () => {
+  connect(base()+'/p/'+pid, m => { if (m.t === 'view') onView(m.v); else if (m.t === 'emo') showEmo(m.i, m.e|0); }, () => {
     const knock = () => bus.pub(base()+'/h', {t: myName ? 'join' : 'hello', pid, name:myName});
     knock(); clearInterval(helloT);
     helloT = setInterval(() => { if (!V) knock(); }, 2500);
@@ -309,6 +359,7 @@ function render(){
   const keep = document.activeElement && document.activeElement.id;
   app.replaceChildren(...(!joined ? home() : !V ? waiting() : V.phase === 'lobby' ? lobby() : game()));
   if (keep) document.getElementById(keep)?.focus();
+  if (Date.now() < fx.roll) scramble();
 }
 const rules = () => h('details',null,h('summary',null,'ルールを見る'),h('ul',null,
   h('li',null,'全員がサイコロを振り、自分の目だけを見ます。'),
@@ -346,7 +397,7 @@ function lobby(){
   return [topBar(),
     h('div',{class:'panel'},
       h('h2',null,'参加者 '+V.players.length+'人'),
-      h('div',{class:'players'}, V.players.map((p,i)=>h('div',{class:'pl'}, bubble(i),
+      h('div',{class:'players'}, V.players.map((p,i)=>h('div',{class:'pl','data-i':i}, bubble(i),
         h('div',{class:'nm'},p.name, i===V.me && h('span',{class:'tag'},'あなた'), i===0 && h('span',{class:'tag'},'ホスト')),
         host && i>0 && h('button',{class:'btn-s',onclick:()=>act({t:'kick',i})},'外す')))),
       host ? h('button',{id:'start',class:'btn-gold btn-big',disabled:V.players.length<2,onclick:()=>act({t:'start'})}, V.players.length<2?'あと1人必要です':'ゲームを始める')
@@ -360,10 +411,14 @@ function bidView(b, big){
 }
 function game(){
   const P = V.players, total = P.reduce((s,p)=>s+p.count,0), mine = V.phase==='bid' && V.turn===V.me;
+  const L = V.phase !== 'bid' ? V.last : null;
+  const ord = L ? P.map((_,k)=>(L.bid.by+1+k)%P.length).filter(i=>L.dice[i].length) : [];   // 開ける順。宣言した人が最後
+  const stage = revealStage(), done = !L || stage >= ord.length;
+  const cnt = i => P[i].count + (done ? 0 : (L.losses.find(x=>x.i===i)?.lost || 0));       // オープン中は結果をまだ見せない
   const out = [topBar()];
-  out.push(h('div',{class:'players'}, P.map((p,i)=>h('div',{class:'pl'+(V.phase==='bid'&&i===V.turn?' turn':'')+(p.count?'':' out')}, bubble(i),
+  out.push(h('div',{class:'players'}, P.map((p,i)=>h('div',{class:'pl'+(V.phase==='bid'&&i===V.turn?' turn':'')+(cnt(i)?'':' out'),'data-i':i}, bubble(i),
     h('div',{class:'nm'},p.name, i===V.me && h('span',{class:'tag'},'あなた')),
-    p.count ? h('div',{class:'pips','aria-label':'サイコロ'+p.count+'個'}, Array.from({length:p.count},()=>h('b'))) : h('div',{class:'mute'},'脱落'),
+    cnt(i) ? h('div',{class:'pips','aria-label':'サイコロ'+cnt(i)+'個'}, Array.from({length:cnt(i)},()=>h('b'))) : h('div',{class:'mute'},'脱落'),
     V.me===0 && i>0 && p.count>0 && V.phase!=='over' && h('button',{class:'btn-s',onclick:e=>{ const b=e.currentTarget; if (b.dataset.ok) act({t:'kick',i}); else { b.dataset.ok=1; b.textContent='本当に外す？'; } }},'外す')))));
 
   if (V.phase === 'bid') {
@@ -392,7 +447,10 @@ function game(){
             : h('p',{class:'mute'},'まだ宣言はありません（場のサイコロは全部で '+total+'個）'),
       track,
       V.history.length>1 && h('div',{class:'hist'},'これまで:', V.history.slice(0,-1).map(b=>h('span',null,faceName(b.f)+'×'+b.n)))));
-    if (V.me >= 0 && P[V.me].count) out.push(h('div',{class:'panel'},h('p',{class:'mute'},'あなたのサイコロ'),h('div',{class:'dice',id:'mydice'},V.myDice.map(d=>die(d)))));
+    if (V.me >= 0 && P[V.me].count) out.push(h('div',{class:'panel'},
+      Date.now() < fx.roll
+        ? [h('p',{class:'mute'},'サイコロを振っています…'), h('div',{class:'dice',id:'mydice'}, V.myDice.map((d,i)=>h('span',{class:'tumble',style:'animation-delay:-'+i*90+'ms'}, die(rnd(6)+1))))]
+        : [h('p',{class:'mute'},'あなたのサイコロ'), h('div',{class:'dice',id:'mydice'}, V.myDice.map(d=>die(d)))]));
     if (mine) {
       out.push(h('div',{class:'panel'},
         h('h2',null,'あなたの番です'),
@@ -406,17 +464,23 @@ function game(){
           h('button',{id:'bid',class:'btn-gold btn-big',disabled:!can(pick.f),onclick:()=>act({t:'bid',n:pick.n,f:pick.f})},'宣言する'),
           V.bid && h('button',{id:'challenge',class:'btn-red btn-big',onclick:()=>act({t:'challenge'})},'チャレンジ！'))));
     } else out.push(h('p',{class:'mute',style:'text-align:center'}, P[V.turn].name+' の番です…'));
-  } else if (V.last) {
-    const L = V.last, b = L.bid;
+  } else if (L) {
+    const b = L.bid, isHit = d => d===b.f || (b.f!==STAR && d===STAR);
     const kind = L.actual < b.n ? 'うそでした！' : L.actual > b.n ? '本当でした！' : 'ぴったり！';
+    const soFar = ord.slice(0, Math.max(0,stage)).reduce((n,i)=>n+L.dice[i].filter(isHit).length, 0);
     out.push(h('div',{class:'panel reveal'},
       h('p',{class:'mute'},P[L.ch].name+' が '+P[b.by].name+' の宣言にチャレンジ'),
-      h('div',{class:'row'}, bidView(b,false), h('span',{class:'result'},'→ 実際は '+L.actual+'個。'+kind)),
-      P.map((p,i)=>{ const l = L.losses.find(x=>x.i===i); return L.dice[i].length ? h('div',{class:'rw'},
-        h('span',{class:'nm'},p.name),
-        h('div',{class:'dice'}, L.dice[i].map(d=>die(d,'sm '+((d===b.f||(b.f!==STAR&&d===STAR))?'hit':'dim')))),
-        l && h('span',{class:'lost'},'−'+l.lost+(p.count?'':' 脱落'))) : null; })));
-    if (V.phase === 'over') {
+      h('div',{class:'row'}, bidView(b,false), h('span',{class:'result',id:'tally'}, done ? '→ 実際は '+L.actual+'個。'+kind : '→ ここまで '+soFar+'個…')),
+      ord.map((i,k)=>{ const l = L.losses.find(x=>x.i===i); return h('div',{class:'rw'},
+        h('span',{class:'nm'},P[i].name),
+        h('div',{class:'dice'}, L.dice[i].map((d,j)=>{
+          if (k > stage) return h('span',{class:'die sm back'});
+          const el = die(d,'sm '+(isHit(d)?'hit':'dim')+(k===stage?' flip':''));
+          if (k === stage) el.style.animationDelay = (j*160)+'ms';
+          return el; })),
+        done && l && h('span',{class:'lost'},'−'+l.lost+(P[i].count?'':' 脱落'))); })));
+    if (!done) out.push(h('button',{id:'skip',class:'btn-s',style:'align-self:center',onclick:()=>{ fx.reveal = 0; render(); }},'演出をスキップ'));
+    else if (V.phase === 'over') {
       out.push(h('div',{class:'panel bid'}, h('h2',null, (P[V.winner]?.name||'?')+' の勝ち！'),
         V.me===0 ? h('button',{id:'again',class:'btn-gold',onclick:()=>act({t:'lobby'})},'ロビーに戻る') : h('p',{class:'mute'},'ホストが次のゲームを準備します')));
     } else out.push(h('button',{id:'next',class:'btn-gold btn-big',onclick:()=>act({t:'next'})},'次のラウンドへ'));
