@@ -77,8 +77,21 @@ button:disabled{opacity:.4;cursor:default}
 .result{font-weight:700;font-size:17px}
 details summary{cursor:pointer;color:var(--mute);font-size:14px}
 details ul{margin:8px 0 0;padding-left:1.2em;font-size:14px;color:var(--mute)}
+.pl{position:relative}
+.bubble{position:absolute;z-index:2;left:8px;top:-14px;background:var(--bone);color:var(--ink);font-weight:700;font-size:14px;padding:2px 10px;border-radius:999px 999px 999px 4px;box-shadow:0 3px 8px rgba(0,0,0,.35);white-space:nowrap}
+.track{display:flex;flex-wrap:wrap;gap:7px;justify-content:center;padding-top:6px}
+.cell{position:relative;width:40px;height:40px;padding:0;border-radius:50%;font:400 16px var(--display);background:var(--felt-2);border:2px solid var(--line);color:var(--text)}
+.cell.st{border-radius:10px;background:#5a231c;border-color:var(--star);color:#ffd9d2;font-size:13px}
+.cell:disabled{opacity:1;cursor:default}
+.cell.past{opacity:.3}
+.cell.cur{opacity:1;background:var(--gold);border-color:var(--gold);color:var(--ink)}
+.cell.sel{outline:3px solid var(--bone);outline-offset:2px}
+.cell .die{position:absolute;top:-10px;right:-10px}
+.stamps{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.stamp{padding:6px 2px;font-size:12px;display:flex;flex-direction:column;align-items:center;gap:0;line-height:1.3;min-width:0}
+.stamp span{font-size:22px}
 .toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bone);padding:8px 14px;border-radius:999px;font-size:14px}
-@media (prefers-reduced-motion:no-preference){.pl.turn{animation:pulse 1.6s ease-in-out infinite}@keyframes pulse{50%{box-shadow:0 0 0 2px var(--gold) inset,0 0 14px rgba(240,182,58,.45)}}}
+@media (prefers-reduced-motion:no-preference){.bubble{animation:pop .25s ease-out}@keyframes pop{from{transform:scale(.4);opacity:0}}.pl.turn{animation:pulse 1.6s ease-in-out infinite}@keyframes pulse{50%{box-shadow:0 0 0 2px var(--gold) inset,0 0 14px rgba(240,182,58,.45)}}}
 </style>
 </head>
 <body>
@@ -173,6 +186,20 @@ let pick = {n:1, f:1};
 const spectators = new Set();
 const base = () => 'ldice1/' + room;
 
+/* ============ スタンプ ============ */
+const STAMPS = [['😏','余裕'],['🤥','うそでしょ'],['🤔','あやしい…'],['😱','やばい'],['👏','ナイス'],['😭','ぐぬぬ'],['⏰','はやく〜'],['🙏','たのむ！']];
+const emos = {};
+let lastEmo = 0;
+function showEmo(i, e){
+  if (!STAMPS[e]) return;
+  clearTimeout(emos[i]?.t);
+  emos[i] = {e, t:setTimeout(() => { delete emos[i]; render(); }, 3500)};
+  render();
+}
+function sendEmo(e){ const now = Date.now(); if (now - lastEmo < 1000) return; lastEmo = now; act({t:'emo', e}); }
+const bubble = i => emos[i] && h('div',{class:'bubble'}, STAMPS[emos[i].e].join(' '));
+const stampBar = () => V.me >= 0 && h('div',{class:'stamps',id:'stamps'}, STAMPS.map((s,e)=>h('button',{class:'stamp','data-e':e,onclick:()=>sendEmo(e)},h('span',null,s[0]),s[1])));
+
 /* ============ ホスト側の処理 ============ */
 const alive = () => G.players.filter(p => p.count > 0);
 function nextAlive(i){ const n = G.players.length; for (let k=1;k<=n;k++){ const j=(i+k)%n; if (G.players[j].count>0) return j; } return i; }
@@ -185,6 +212,16 @@ function hostHandle(m){
   const idx = G.players.findIndex(p => p.pid === m.pid);
   let changed = false;
   if (m.t === 'hello') { if (idx < 0) spectators.add(m.pid); sendView(m.pid); return; }
+  if (m.t === 'emo') {
+    const e = m.e|0;
+    if (idx >= 0 && STAMPS[e]) {
+      const msg = {t:'emo', i:idx, e};
+      for (const p of G.players) if (p.pid !== pid) bus.pub(base()+'/p/'+p.pid, msg);
+      for (const sp of spectators) bus.pub(base()+'/p/'+sp, msg);
+      showEmo(idx, e);
+    }
+    return;
+  }
   if (m.t === 'join') {
     const name = String(m.name||'').trim().slice(0,12) || 'ななし';
     if (idx >= 0) { G.players[idx].name = name; changed = true; }
@@ -194,7 +231,7 @@ function hostHandle(m){
   else if (m.seq !== G.seq) { sendView(m.pid); return; }   // 古い操作は無視
   else if (m.t === 'bid' && G.phase === 'bid' && idx === G.turn) {
     const n = m.n|0, f = m.f|0, total = G.players.reduce((s,p)=>s+p.count,0);
-    if (f>=1 && f<=6 && n>=1 && n<=total && (!G.bid || bidKey(n,f) > bidKey(G.bid.n,G.bid.f))) {
+    if (f>=1 && f<=6 && n>=1 && n<=(f===STAR ? Math.ceil(total/2) : total) && (!G.bid || bidKey(n,f) > bidKey(G.bid.n,G.bid.f))) {
       G.bid = {n,f,by:idx}; G.history.push(G.bid); G.turn = nextAlive(idx); changed = true;
     }
   }
@@ -244,7 +281,7 @@ function act(m){
 }
 let helloT;
 function startClient(){
-  connect(base()+'/p/'+pid, m => { if (m.t === 'view') { V = m.v; render(); } }, () => {
+  connect(base()+'/p/'+pid, m => { if (m.t === 'view') { V = m.v; render(); } else if (m.t === 'emo') showEmo(m.i, m.e|0); }, () => {
     const knock = () => bus.pub(base()+'/h', {t: myName ? 'join' : 'hello', pid, name:myName});
     knock(); clearInterval(helloT);
     helloT = setInterval(() => { if (!V) knock(); }, 2500);
@@ -309,11 +346,12 @@ function lobby(){
   return [topBar(),
     h('div',{class:'panel'},
       h('h2',null,'参加者 '+V.players.length+'人'),
-      h('div',{class:'players'}, V.players.map((p,i)=>h('div',{class:'pl'},
+      h('div',{class:'players'}, V.players.map((p,i)=>h('div',{class:'pl'}, bubble(i),
         h('div',{class:'nm'},p.name, i===V.me && h('span',{class:'tag'},'あなた'), i===0 && h('span',{class:'tag'},'ホスト')),
         host && i>0 && h('button',{class:'btn-s',onclick:()=>act({t:'kick',i})},'外す')))),
       host ? h('button',{id:'start',class:'btn-gold btn-big',disabled:V.players.length<2,onclick:()=>act({t:'start'})}, V.players.length<2?'あと1人必要です':'ゲームを始める')
            : h('p',{class:'mute'}, V.me<0 ? '参加できませんでした（満員か、名前が未入力です）。' : 'ホストが始めるのを待っています…')),
+    stampBar(),
     h('p',{class:'mute'},'部屋コードか招待リンクを友達に送ってください。ホストの画面を閉じるとゲームが止まります。'),
     rules()];
 }
@@ -323,31 +361,49 @@ function bidView(b, big){
 function game(){
   const P = V.players, total = P.reduce((s,p)=>s+p.count,0), mine = V.phase==='bid' && V.turn===V.me;
   const out = [topBar()];
-  out.push(h('div',{class:'players'}, P.map((p,i)=>h('div',{class:'pl'+(V.phase==='bid'&&i===V.turn?' turn':'')+(p.count?'':' out')},
+  out.push(h('div',{class:'players'}, P.map((p,i)=>h('div',{class:'pl'+(V.phase==='bid'&&i===V.turn?' turn':'')+(p.count?'':' out')}, bubble(i),
     h('div',{class:'nm'},p.name, i===V.me && h('span',{class:'tag'},'あなた')),
     p.count ? h('div',{class:'pips','aria-label':'サイコロ'+p.count+'個'}, Array.from({length:p.count},()=>h('b'))) : h('div',{class:'mute'},'脱落'),
     V.me===0 && i>0 && p.count>0 && V.phase!=='over' && h('button',{class:'btn-s',onclick:e=>{ const b=e.currentTarget; if (b.dataset.ok) act({t:'kick',i}); else { b.dataset.ok=1; b.textContent='本当に外す？'; } }},'外す')))));
 
   if (V.phase === 'bid') {
+    const maxN = f => f === STAR ? Math.ceil(total/2) : total;
+    const mins = {}; for (let f=1;f<=6;f++) mins[f] = minCount(V.bid,f);
+    const can = f => mins[f] <= maxN(f);
+    if (mine) {
+      if (!can(pick.f)) pick.f = [1,2,3,4,5,6].find(can) || pick.f;
+      pick.n = Math.min(maxN(pick.f), Math.max(pick.n, mins[pick.f]));
+    }
+    // 盤面: 宣言の強さ順に並んだマス。★k個のマスは数字2k個のすぐ後ろ。
+    const cells = [];
+    for (let n=1;n<=total;n++){ cells.push({n,star:false}); if (n%2===0) cells.push({n:n/2,star:true}); }
+    if (total%2) cells.push({n:(total+1)/2,star:true});
+    const track = h('div',{class:'track',id:'track'}, cells.map(c=>{
+      const open = !V.bid || bidKey(c.n, c.star?STAR:5) > bidKey(V.bid.n,V.bid.f);
+      const cur = V.bid && (V.bid.f===STAR)===c.star && V.bid.n===c.n;
+      const sel = mine && (pick.f===STAR)===c.star && pick.n===c.n;
+      return h('button',{class:'cell'+(c.star?' st':'')+(cur?' cur':'')+(sel?' sel':'')+(open||cur?'':' past'),disabled:!mine||!open,
+        'data-c':(c.star?'s':'n')+c.n,'aria-label':(c.star?'スター':'数字')+c.n+'個'+(cur?'（現在の宣言）':''),
+        onclick:()=>{ if (c.star) pick = {n:c.n,f:STAR}; else { pick.n = c.n; if (pick.f===STAR || mins[pick.f]>c.n) pick.f = [1,2,3,4,5].find(f=>mins[f]<=c.n); } render(); }},
+        (c.star?'★':'')+c.n, cur && die(V.bid.f,'xs'));
+    }));
     out.push(h('div',{class:'panel bid'},
       V.bid ? [h('p',{class:'mute'},P[V.bid.by].name+' の宣言'), bidView(V.bid,true)]
             : h('p',{class:'mute'},'まだ宣言はありません（場のサイコロは全部で '+total+'個）'),
+      track,
       V.history.length>1 && h('div',{class:'hist'},'これまで:', V.history.slice(0,-1).map(b=>h('span',null,faceName(b.f)+'×'+b.n)))));
     if (V.me >= 0 && P[V.me].count) out.push(h('div',{class:'panel'},h('p',{class:'mute'},'あなたのサイコロ'),h('div',{class:'dice',id:'mydice'},V.myDice.map(d=>die(d)))));
     if (mine) {
-      const mins = {}; for (let f=1;f<=6;f++) mins[f] = minCount(V.bid,f);
-      if (mins[pick.f] > total) pick.f = [1,2,3,4,5,6].find(f=>mins[f]<=total) || pick.f;
-      pick.n = Math.min(total, Math.max(pick.n, mins[pick.f]));
-      const ok = mins[pick.f] <= total;
       out.push(h('div',{class:'panel'},
         h('h2',null,'あなたの番です'),
-        h('div',{class:'faces'}, [1,2,3,4,5,6].map(f=>h('button',{class:f===pick.f?'sel':'','data-f':f,disabled:mins[f]>total,'aria-pressed':f===pick.f,onclick:()=>{pick.f=f;pick.n=mins[f];render();}},die(f)))),
+        h('p',{class:'mute'},'盤面のマスか、下のボタンで宣言を選びます'),
+        h('div',{class:'faces'}, [1,2,3,4,5,6].map(f=>h('button',{class:f===pick.f?'sel':'','data-f':f,disabled:!can(f),'aria-pressed':f===pick.f,onclick:()=>{pick.f=f;pick.n=Math.max(mins[f],Math.min(pick.n,maxN(f)));render();}},die(f)))),
         h('div',{class:'step'},
           h('button',{id:'minus','aria-label':'減らす',disabled:pick.n<=mins[pick.f],onclick:()=>{pick.n--;render();}},'−'),
           h('output',{id:'count'},pick.n),
-          h('button',{id:'plus','aria-label':'増やす',disabled:pick.n>=total,onclick:()=>{pick.n++;render();}},'＋')),
+          h('button',{id:'plus','aria-label':'増やす',disabled:pick.n>=maxN(pick.f),onclick:()=>{pick.n++;render();}},'＋')),
         h('div',{class:'row'},
-          h('button',{id:'bid',class:'btn-gold btn-big',disabled:!ok,onclick:()=>act({t:'bid',n:pick.n,f:pick.f})},'宣言する'),
+          h('button',{id:'bid',class:'btn-gold btn-big',disabled:!can(pick.f),onclick:()=>act({t:'bid',n:pick.n,f:pick.f})},'宣言する'),
           V.bid && h('button',{id:'challenge',class:'btn-red btn-big',onclick:()=>act({t:'challenge'})},'チャレンジ！'))));
     } else out.push(h('p',{class:'mute',style:'text-align:center'}, P[V.turn].name+' の番です…'));
   } else if (V.last) {
@@ -366,7 +422,7 @@ function game(){
     } else out.push(h('button',{id:'next',class:'btn-gold btn-big',onclick:()=>act({t:'next'})},'次のラウンドへ'));
   }
   if (V.me < 0) out.push(h('p',{class:'mute',style:'text-align:center'},'観戦中です。次のゲームから参加するには、ロビーに戻ったあと入り直してください。'));
-  out.push(rules());
+  out.push(stampBar(), rules());
   return out;
 }
 
